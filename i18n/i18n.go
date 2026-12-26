@@ -2,6 +2,10 @@ package i18n
 
 import (
 	"fmt"
+	"net/http"
+
+	"dst-management-platform-api/constant"
+	"dst-management-platform-api/service"
 
 	"github.com/gin-gonic/gin"
 )
@@ -27,6 +31,49 @@ func (b *BaseI18n) Get(c *gin.Context, message string) string {
 func (b *BaseI18n) GetF(c *gin.Context, message string, args ...interface{}) string {
 	msg := b.Get(c, message)
 	return fmt.Sprintf(msg, args...)
+}
+
+// Respond 把 service 层的业务结果翻译成本地化响应，保持 {"code","message","data"} 结构。
+// 它是 app/ 与 middleware 写响应的唯一入口：
+//   - 文案优先级：Result.Msg（已是最终文案，不再翻译）> Result.MsgBuilder（需要与其他字符串拼接）
+//     > MsgKey/MsgArgs（显式词条）> 错误码注册表反查出的词条
+//   - 注册表反查出的词条按该码所属模块的词条表翻译，跨模块透传的码（如云存档导入失败时
+//     透传房间模块的存档解析错误码）也能取到文案
+//   - 词条缺失时兜底 unknown error，避免前端拿到空 message
+//   - Result.Status 为 0 时使用 HTTP 200
+func (b *BaseI18n) Respond(c *gin.Context, r service.Result) {
+	status := r.Status
+	if status == 0 {
+		status = http.StatusOK
+	}
+
+	msg := r.Msg
+	if msg == "" && r.MsgBuilder != nil {
+		msg = r.MsgBuilder(func(msgKey string, args ...any) string {
+			return b.get(c, msgKey, args...)
+		})
+	}
+	if msg == "" {
+		table := b
+		msgKey := r.MsgKey
+		if msgKey == "" {
+			if entry, ok := constant.LookupCode(r.Code); ok {
+				msgKey = entry.TextKey
+				if codeTable, ok := codeTables[entry.Module]; ok {
+					table = codeTable
+				}
+			} else {
+				msgKey = "unknown error"
+			}
+		}
+		msg = table.get(c, msgKey, r.MsgArgs...)
+	}
+	if msg == "" {
+		// 码已注册但对应模块的词条表里没有该 key 时不能把空串写出去
+		msg = b.Get(c, "unknown error")
+	}
+
+	c.JSON(status, gin.H{"code": r.Code, "message": msg, "data": r.Data})
 }
 
 // Text 一条 i18n 词条的中英文案
@@ -64,6 +111,32 @@ func NewExtendedI18n(texts map[string]Text) *ExtendedI18n {
 	return i
 }
 
+// get 按请求语言取词条，带格式化参数时走 GetF
+func (b *BaseI18n) get(c *gin.Context, msgKey string, args ...any) string {
+	if len(args) > 0 {
+		return b.GetF(c, msgKey, args...)
+	}
+	return b.Get(c, msgKey)
+}
+
+// codeTables 错误码所属模块（constant.Entry.Module）到该模块词条表的映射。
+// 错误码的文案由注册表指向某个模块的词条，与当前请求由哪个模块写出响应无关：
+// 例如云存档导入失败会透传房间模块的存档解析错误码，文案必须去房间模块的表里取，
+// 否则只查调用方模块的表会命中不到词条、返回空 message。
+var codeTables = map[string]*BaseI18n{
+	"framework": &I18n,
+	"user":      &User.BaseI18n,
+	"room":      &Room.BaseI18n,
+	"mod":       &Mod.BaseI18n,
+	"dashboard": &Dashboard.BaseI18n,
+	"platform":  &Platform.BaseI18n,
+	"logs":      &Logs.BaseI18n,
+	"tools":     &Tools.BaseI18n,
+	"player":    &Player.BaseI18n,
+	"cloud":     &Cloud.BaseI18n,
+	"diagnosis": &Diagnosis.BaseI18n,
+}
+
 // I18n 全局的message，由各个app中的子i18n调用
 var I18n = BaseI18n{
 	ZH: map[string]string{
@@ -86,6 +159,7 @@ var I18n = BaseI18n{
 		"token revoked":     "Token已被撤销",
 		"too many requests": "请求过于频繁，请稍后再试",
 		"invalid url":       "非法URL",
+		"unknown error":     "服务器内部错误",
 	},
 	EN: map[string]string{
 		"bad request":       "Bad Request",
@@ -107,5 +181,6 @@ var I18n = BaseI18n{
 		"token revoked":     "Token Revoked",
 		"too many requests": "Too Many Requests",
 		"invalid url":       "Invalid URL",
+		"unknown error":     "Internal Server Error",
 	},
 }

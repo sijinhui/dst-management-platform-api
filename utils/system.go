@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bufio"
 	"bytes"
+	"dst-management-platform-api/constant"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -105,6 +106,83 @@ func RemoveFile(filename string) error {
 	if err != nil {
 		return fmt.Errorf("删除文件失败: %v", err)
 	}
+	return nil
+}
+
+// CopyDir 递归复制目录，保留文件权限与符号链接
+func CopyDir(src, dst string) error {
+	srcInfo, err := os.Stat(src)
+	if err != nil {
+		return fmt.Errorf("读取源目录信息失败: %w", err)
+	}
+	if !srcInfo.IsDir() {
+		return fmt.Errorf("源路径不是目录: %s", src)
+	}
+
+	if err = os.MkdirAll(dst, srcInfo.Mode().Perm()); err != nil {
+		return fmt.Errorf("创建目标目录失败: %w", err)
+	}
+
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return fmt.Errorf("读取源目录失败: %w", err)
+	}
+
+	for _, entry := range entries {
+		srcPath := filepath.Join(src, entry.Name())
+		dstPath := filepath.Join(dst, entry.Name())
+
+		info, err := os.Lstat(srcPath)
+		if err != nil {
+			return fmt.Errorf("读取源文件信息失败: %w", err)
+		}
+
+		switch {
+		case info.Mode()&os.ModeSymlink != 0:
+			target, err := os.Readlink(srcPath)
+			if err != nil {
+				return fmt.Errorf("读取符号链接失败: %w", err)
+			}
+			if err = os.Symlink(target, dstPath); err != nil {
+				return fmt.Errorf("创建符号链接失败: %w", err)
+			}
+		case info.IsDir():
+			if err = CopyDir(srcPath, dstPath); err != nil {
+				return err
+			}
+		case info.Mode().IsRegular():
+			if err = copyFile(srcPath, dstPath, info.Mode().Perm()); err != nil {
+				return err
+			}
+		default:
+			// 跳过设备文件、命名管道等特殊文件
+		}
+	}
+
+	return nil
+}
+
+func copyFile(src, dst string, perm os.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return fmt.Errorf("打开源文件失败: %w", err)
+	}
+	defer in.Close()
+
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	if err != nil {
+		return fmt.Errorf("创建目标文件失败: %w", err)
+	}
+
+	if _, err = io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return fmt.Errorf("复制文件失败: %w", err)
+	}
+
+	if err = out.Close(); err != nil {
+		return fmt.Errorf("关闭目标文件失败: %w", err)
+	}
+
 	return nil
 }
 
@@ -262,18 +340,70 @@ func BashCMDOutput(cmd string) (string, string, error) {
 	return stdout.String(), "", nil
 }
 
+// ScreenSessionID 按精确的会话名查找 screen 会话的实际标识（pid.name）。
+// screen 用 -S/-r 选择会话时按名称前缀匹配，Cave 会同时命中 Cave 和 Cave103，
+// 直接传会话名可能因歧义失败或操作到错误的会话，因此命令统一使用精确解析出的 pid.name。
+func ScreenSessionID(screenName string) (string, error) {
+	out, err := exec.Command("screen", "-ls").CombinedOutput()
+	if err != nil && len(bytes.TrimSpace(out)) == 0 {
+		return "", fmt.Errorf("执行 screen -ls 失败: %w", err)
+	}
+
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+
+		// 会话标识格式为 pid.<会话名>，会话名本身可能带点号，只按第一个点号切分。
+		sessionID := fields[0]
+		pos := strings.IndexByte(sessionID, '.')
+		if pos <= 0 || sessionID[pos+1:] != screenName {
+			continue
+		}
+		// 跳过尚未 wipe 的死亡会话，避免命令命中无效会话。
+		if strings.Contains(line, "(Dead") {
+			continue
+		}
+
+		return sessionID, nil
+	}
+
+	return "", fmt.Errorf("未找到 screen 会话: %s", screenName)
+}
+
+// ScreenQuit 结束指定名称的 screen 会话。
+func ScreenQuit(screenName string) error {
+	sessionID, err := ScreenSessionID(screenName)
+	if err != nil {
+		return err
+	}
+
+	return exec.Command("screen", "-S", sessionID, "-X", "quit").Run()
+}
+
 // ScreenCMD 执行饥荒Console命令
 func ScreenCMD(cmd string, screenName string) error {
-	cmdExec := exec.Command("screen", "-S", screenName, "-p", "0", "-X", "stuff", cmd+"\\n")
+	sessionID, err := ScreenSessionID(screenName)
+	if err != nil {
+		return err
+	}
+
+	cmdExec := exec.Command("screen", "-S", sessionID, "-p", "0", "-X", "stuff", cmd+"\\n")
 	return cmdExec.Run()
 }
 
 // ScreenCMDOutput 执行饥荒Console命令，并从日志中获取输出
 // 自动添加print命令，cmdIdentifier是该命令在日志中输出的唯一标识符
 func ScreenCMDOutput(cmd string, cmdIdentifier string, screenName string, logPath string) (string, error) {
+	sessionID, err := ScreenSessionID(screenName)
+	if err != nil {
+		return "", err
+	}
+
 	stuffArg := "print('" + cmdIdentifier + "' .. 'DMPSCREENCMD' .. tostring(" + cmd + "))\\n"
-	cmdExec := exec.Command("screen", "-S", screenName, "-p", "0", "-X", "stuff", stuffArg)
-	err := cmdExec.Run()
+	cmdExec := exec.Command("screen", "-S", sessionID, "-p", "0", "-X", "stuff", stuffArg)
+	err = cmdExec.Run()
 	if err != nil {
 		return "", err
 	}
@@ -767,28 +897,37 @@ func isSubPath(path, mountpoint string) bool {
 const fileTailChunkSize = 32 * 1024
 
 // GetFileLastNLines 获取文件的最后N行，返回字符串切片。
-// 从文件末尾按块反向读取，避免日志文件较大时每次都从文件头扫描整个文件。
 func GetFileLastNLines(filename string, n int) []string {
-	if n <= 0 {
-		return []string{}
-	}
+	lines, _ := GetFileLastNLinesWithOffset(filename, n)
+	return lines
+}
 
+// GetFileLastNLinesWithOffset 获取文件的最后N行，并返回读取时的文件大小。
+// 调用方可以从该偏移继续读取后续追加的内容；n <= 0 时只返回文件大小。
+// 从文件末尾按块反向读取，避免日志文件较大时每次都从文件头扫描整个文件；
+// 累计读取超过 constant.FileTailMaxBytes 时停止，避免「无换行大文件」被整体读入。
+func GetFileLastNLinesWithOffset(filename string, n int) ([]string, int64) {
 	file, err := os.Open(filename)
 	if err != nil {
-		return []string{}
+		return []string{}, 0
 	}
 	defer file.Close()
 
 	fileInfo, err := file.Stat()
-	if err != nil || fileInfo.Size() == 0 {
-		return []string{}
+	if err != nil {
+		return []string{}, 0
+	}
+	size := fileInfo.Size()
+	if n <= 0 || size == 0 {
+		return []string{}, size
 	}
 
 	var (
 		chunks       [][]byte
-		pos          = fileInfo.Size()
+		pos          = size
 		newlineCount int
 		totalSize    int
+		byteLimitHit bool
 	)
 
 	// 从后往前读取，直到积累的换行数足够覆盖最后 N 行。
@@ -803,7 +942,7 @@ func GetFileLastNLines(filename string, n int) []string {
 		chunk := make([]byte, readSize)
 		readN, readErr := file.ReadAt(chunk, pos)
 		if readErr != nil && readErr != io.EOF {
-			return []string{}
+			return []string{}, 0
 		}
 		chunk = chunk[:readN]
 		chunks = append(chunks, chunk)
@@ -815,6 +954,11 @@ func GetFileLastNLines(filename string, n int) []string {
 			}
 		}
 		if newlineCount > n {
+			break
+		}
+		if totalSize >= constant.FileTailMaxBytes {
+			// 命中字节上限时才可能出现「首行是半行」，下面会把它丢掉
+			byteLimitHit = true
 			break
 		}
 	}
@@ -830,6 +974,10 @@ func GetFileLastNLines(filename string, n int) []string {
 	if len(lines) > 0 && len(lines[len(lines)-1]) == 0 {
 		lines = lines[:len(lines)-1]
 	}
+	if byteLimitHit && len(lines) > 0 {
+		// 因字节上限提前停止时，缓冲区开头不是行边界，首行可能是不完整的
+		lines = lines[1:]
+	}
 	if len(lines) > n {
 		lines = lines[len(lines)-n:]
 	}
@@ -840,7 +988,7 @@ func GetFileLastNLines(filename string, n int) []string {
 		result = append(result, string(line))
 	}
 
-	return result
+	return result, size
 }
 
 // GetFileFirstNLines 获取一个文件的前n行，返回字符串切片

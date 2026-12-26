@@ -1,5 +1,5 @@
 # 第1阶段：构建应用程序
-FROM --platform=$BUILDPLATFORM golang:1.27.3 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5 AS build
 
 ARG GOPROXY
 ARG GOSUMDB
@@ -14,7 +14,7 @@ WORKDIR /app
 # 复制当前目录下的所有文件到容器的/app目录
 COPY . .
 
-RUN CGO_ENABLED=0 go build -ldflags '-s -w' -v -o dmp main.go
+RUN CGO_ENABLED=0 go build -ldflags '-s -w' -v -o dmp ./cmd/dmp
 
 
 # 第2阶段：运行时环境

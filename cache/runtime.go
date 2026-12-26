@@ -10,14 +10,14 @@ import (
 var (
 	// CurrentDir 当前工作目录
 	CurrentDir string
-	// DstUpdating 饥荒更新中
-	DstUpdating bool
 	// InternetIP 获取外网IP
 	InternetIP string
 	// GameServerVersion 饥荒的版本号
 	GameServerVersion int
 	// OsType 当前运行的系统
 	OsType string
+	// DBPath 数据库目录（启动参数 -dbpath），自更新备份数据库时使用
+	DBPath string
 )
 
 func initCurrentDir() {

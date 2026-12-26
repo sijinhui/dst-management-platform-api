@@ -6,6 +6,7 @@ import (
 	"dst-management-platform-api/logger"
 	"dst-management-platform-api/utils"
 	"dst-management-platform-api/webhook"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -65,6 +66,29 @@ func (g *Game) createRoom() error {
 	_ = utils.EnsureDirExists(fmt.Sprintf("%s/backup/%d", constant.DmpFiles, g.room.ID))
 
 	return nil
+}
+
+// UpdateToken 更新房间令牌并写入 cluster_token.txt。
+func (g *Game) UpdateToken(token string) error {
+	g.roomMutex.Lock()
+	defer g.roomMutex.Unlock()
+
+	if err := utils.EnsureDirExists(g.clusterPath); err != nil {
+		return err
+	}
+	if err := utils.TruncAndWriteFile(g.clusterTokenTxtPath, token); err != nil {
+		return err
+	}
+	g.room.Token = token
+	return nil
+}
+
+// GetToken 读取 cluster_token.txt 的当前内容。
+func (g *Game) GetToken() (string, error) {
+	g.roomMutex.Lock()
+	defer g.roomMutex.Unlock()
+
+	return utils.GetFileAllContent(g.clusterTokenTxtPath)
 }
 
 func (g *Game) getClusterIni() string {
@@ -580,23 +604,27 @@ func (g *Game) getSnapshot() ([]SnapshotFile, error) {
 }
 
 func (g *Game) deleteSnapshot(filename string) error {
+	var errs []error
 	for _, world := range g.worldSaveData {
 		sessionID, err := getSessionID(world.savePath)
 		if err != nil {
-			return err
+			errs = append(errs, err)
+			continue
 		}
 
-		sessionFile := fmt.Sprintf("%s/%s/%s", world.sessionPath, sessionID, filename)
-		err = utils.RemoveFile(sessionFile)
-		if err != nil {
-			return err
+		for _, path := range []string{
+			fmt.Sprintf("%s/%s/%s", world.sessionPath, sessionID, filename),
+			fmt.Sprintf("%s/%s/%s.meta", world.sessionPath, sessionID, filename),
+		} {
+			// 已不存在的文件视为删除成功，保证某个世界失败后重试仍然幂等
+			if err = os.Remove(path); err != nil && !os.IsNotExist(err) {
+				errs = append(errs, err)
+			}
 		}
+	}
 
-		sessionFileMeta := fmt.Sprintf("%s/%s/%s.meta", world.sessionPath, sessionID, filename)
-		err = utils.RemoveFile(sessionFileMeta)
-		if err != nil {
-			return err
-		}
+	if err := errors.Join(errs...); err != nil {
+		return err
 	}
 
 	webhook.Snd.Send(webhook.EventGameBackup, g.room.ID, map[string]interface{}{

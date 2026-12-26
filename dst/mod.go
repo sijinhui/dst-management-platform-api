@@ -358,11 +358,14 @@ type DownloadedMod struct {
 	PreviewURL string `json:"preview_url"`
 }
 
-func (g *Game) getDownloadedMods() *[]DownloadedMod {
+func (g *Game) getDownloadedMods(username string) *[]DownloadedMod {
 	var downloadedMods []DownloadedMod
 
 	// 获取非ugc
 	modDirs, err := utils.GetDirs(g.notUgcPath, false)
+	if err != nil && !os.IsNotExist(err) {
+		logger.Logger.Warnf("读取非ugc模组目录失败, path: %s, err: %v", g.notUgcPath, err)
+	}
 	for _, dir := range modDirs {
 		if strings.HasPrefix(dir, "workshop") {
 			parts := strings.Split(dir, "-")
@@ -387,29 +390,57 @@ func (g *Game) getDownloadedMods() *[]DownloadedMod {
 	err = utils.EnsureFileExists(gameAcfPath)
 	if err != nil {
 		logger.Logger.Errorf("EnsureFileExists失败, path: %v", gameAcfPath)
-		return &downloadedMods
-	}
-
-	gameAcfParser, err := utils.NewParser(gameAcfPath)
-	if err != nil {
+	} else if gameAcfParser, err := utils.NewParser(gameAcfPath); err != nil {
 		logger.Logger.Warnf("获取acf文件失败：%v", err)
-		return &downloadedMods
-	}
+	} else {
+		mods := gameAcfParser.ListWorkshopItemsInstalled()
+		for _, mod := range mods {
+			id, err := strconv.Atoi(mod.Name)
+			if err != nil {
+				id = 0
+			}
 
-	mods := gameAcfParser.ListWorkshopItemsInstalled()
-	for _, mod := range mods {
-		id, err := strconv.Atoi(mod.Name)
-		if err != nil {
-			id = 0
+			downloadedMods = append(downloadedMods, DownloadedMod{
+				ID:        id,
+				LocalSize: mod.List["size"],
+			})
 		}
-
-		downloadedMods = append(downloadedMods, DownloadedMod{
-			ID:        id,
-			LocalSize: mod.List["size"],
-		})
 	}
 
-	return &downloadedMods
+	// 合并当前用户缓存中的模组，按 ID 去重，房间 dst 目录优先
+	mergedMods := mergeDownloadedMods(downloadedMods, g.getUserCachedMods(username))
+
+	return &mergedMods
+}
+
+// mergeDownloadedMods 合并房间条目与用户缓存条目，按 ID 去重：
+// 房间条目优先；同一层级内后出现的条目覆盖先出现的条目（ugc 条目排在 not_ugc 之后）。
+func mergeDownloadedMods(roomMods, cachedMods []DownloadedMod) []DownloadedMod {
+	merged := make([]DownloadedMod, 0, len(roomMods)+len(cachedMods))
+	index := make(map[int]int, len(roomMods)+len(cachedMods))
+
+	for _, mod := range roomMods {
+		if mod.ID > 0 {
+			if idx, ok := index[mod.ID]; ok {
+				merged[idx] = mod
+				continue
+			}
+			index[mod.ID] = len(merged)
+		}
+		merged = append(merged, mod)
+	}
+
+	for _, mod := range cachedMods {
+		if mod.ID > 0 {
+			if _, ok := index[mod.ID]; ok {
+				continue
+			}
+			index[mod.ID] = len(merged)
+		}
+		merged = append(merged, mod)
+	}
+
+	return merged
 }
 
 // resolveUgcWorld 按 worldSaveData 顺序返回 ugc 目录下第一个存在相对路径 rel 的分世界名。
@@ -432,29 +463,143 @@ func (g *Game) resolveUgcWorld(rel string) string {
 	return g.worldSaveData[0].WorldName
 }
 
-func (g *Game) getModConfigureOptions(worldID, modID int, ugc bool) (*[]ConfigurationOption, error) {
+// modConfigKey 返回模组在 modoverrides.lua 中的键名。
+func modConfigKey(modID int) string {
+	if modID == 0 {
+		return "client_mods_disabled"
+	}
+
+	return fmt.Sprintf("workshop-%d", modID)
+}
+
+func cloneConfigOptions(options map[string]any) map[string]any {
+	cloned := make(map[string]any, len(options))
+	for key, value := range options {
+		cloned[key] = value
+	}
+
+	return cloned
+}
+
+// getModWorldIndex 返回世界在 g.worlds 中的下标。
+func (g *Game) getModWorldIndex(worldID int) (int, error) {
+	for i := range *g.worlds {
+		if (*g.worlds)[i].ID == worldID {
+			return i, nil
+		}
+	}
+
+	return -1, fmt.Errorf("世界不存在: %d", worldID)
+}
+
+// getModTargetContent 返回当前配置目标的 modoverrides 内容：
+// ModInOne 时是房间，否则是当前选中的世界。
+func (g *Game) getModTargetContent(worldID int) (string, error) {
+	if g.room.ModInOne {
+		return g.room.ModData, nil
+	}
+
+	idx, err := g.getModWorldIndex(worldID)
+	if err != nil {
+		return "", err
+	}
+
+	return (*g.worlds)[idx].ModData, nil
+}
+
+// parseModORCollection 解析 modoverrides 内容，空内容视为空集合。
+func parseModORCollection(parser *ModORParser, content, lang string) (ModORCollection, error) {
+	if content == "" {
+		return make(ModORCollection), nil
+	}
+
+	mods, err := parser.Parse(content, lang)
+	if err != nil {
+		return nil, err
+	}
+	if mods == nil {
+		return make(ModORCollection), nil
+	}
+
+	return mods, nil
+}
+
+// getModConfigEntry 读取当前目标（房间或指定世界）中某模组的 modoverrides 条目。
+// found 表示条目是否存在；enabled=false 的条目也会返回。
+func (g *Game) getModConfigEntry(worldID, modID int) (*ModORConfig, bool, error) {
+	content, err := g.getModTargetContent(worldID)
+	if err != nil {
+		return nil, false, err
+	}
+	if content == "" {
+		return nil, false, nil
+	}
+
+	parser := NewModORParser()
+	defer parser.close()
+
+	mods, err := parser.Parse(content, g.lang)
+	if err != nil {
+		return nil, false, err
+	}
+
+	entry, ok := mods[modConfigKey(modID)]
+	if !ok || entry == nil {
+		return nil, false, nil
+	}
+
+	return entry, true, nil
+}
+
+func (g *Game) getModConfigureOptions(worldID, modID int, ugc bool, username string) (*[]ConfigurationOption, error) {
 	var modinfoLuaPath string
 	if g.room.ModInOne {
 		if ugc {
 			// 统一模组配置下各分世界共享同一套模组，但导入存档或游戏服务端自行下载可能
 			// 只填充了部分分世界目录，这里回退到实际含有该模组的分世界，避免固定读第一个
 			// 分世界(Master)时因 modinfo.lua 缺失导致获取模组配置失败。
-			modinfoLuaPath = fmt.Sprintf("%s/%s/content/322330/%d/modinfo.lua", g.ugcPath, g.resolveUgcWorld(fmt.Sprintf("content/322330/%d/modinfo.lua", modID)), modID)
+			rel := fmt.Sprintf("content/322330/%d/modinfo.lua", modID)
+			if worldName := g.resolveUgcWorld(rel); worldName != "" {
+				modinfoLuaPath = fmt.Sprintf("%s/%s/%s", g.ugcPath, worldName, rel)
+			}
 		} else {
 			modinfoLuaPath = fmt.Sprintf("%s/workshop-%d/modinfo.lua", g.notUgcPath, modID)
 		}
 	} else {
 		if ugc {
-			var wi int
-			for index, world := range g.worldSaveData {
-				if worldID == world.ID {
-					wi = index
-					break
+			if idx, err := g.getModWorldIndex(worldID); err == nil {
+				candidate := fmt.Sprintf("%s/%s/content/322330/%d/modinfo.lua", g.ugcPath, (*g.worlds)[idx].WorldName, modID)
+				if utils.FileDirectoryExists(candidate) {
+					modinfoLuaPath = candidate
 				}
 			}
-			modinfoLuaPath = fmt.Sprintf("%s/%s/content/322330/%d/modinfo.lua", g.ugcPath, g.worldSaveData[wi].WorldName, modID)
+			if modinfoLuaPath == "" {
+				// 所选世界可能没有该模组（例如导入存档只填充了部分分世界），
+				// 配置结构本身不区分世界，这里回退到任一包含该模组的世界。
+				rel := fmt.Sprintf("content/322330/%d/modinfo.lua", modID)
+				if worldName := g.resolveUgcWorld(rel); worldName != "" {
+					modinfoLuaPath = fmt.Sprintf("%s/%s/%s", g.ugcPath, worldName, rel)
+				}
+			}
 		} else {
 			modinfoLuaPath = fmt.Sprintf("%s/workshop-%d/modinfo.lua", g.notUgcPath, modID)
+		}
+	}
+
+	if modinfoLuaPath == "" {
+		return nil, fmt.Errorf("模组 modinfo.lua 路径为空, modID: %d", modID)
+	}
+
+	// 模组可能只存在于用户缓存（当前房间尚未恢复），此时从用户缓存读取 modinfo。
+	if !utils.FileDirectoryExists(modinfoLuaPath) && modID > 0 && username != "" {
+		var cachePath string
+		if ugc {
+			cachePath = fmt.Sprintf("%s/modinfo.lua", userModUgcContentPath(username, modID))
+		} else {
+			cachePath = fmt.Sprintf("%s/modinfo.lua", userModNotUgcContentPath(username, modID))
+		}
+		if utils.FileDirectoryExists(cachePath) {
+			modinfoLuaPath = cachePath
 		}
 	}
 
@@ -473,116 +618,112 @@ func (g *Game) getModConfigureOptions(worldID, modID int, ugc bool) (*[]Configur
 	return parser.Configuration, nil
 }
 
-func (g *Game) getModConfigureOptionsValues(worldID, modID int, ugc bool) (*ModORConfig, error) {
-	modORParser := NewModORParser()
-	defer modORParser.close()
-
-	logger.Logger.Debugf("ugc is %t", ugc)
-
-	var modORContent string
-	if g.room.ModInOne {
-		modORContent = g.room.ModData
-	} else {
-		world, err := g.getWorldByID(worldID)
-		if err != nil {
-			logger.Logger.Debugf("这里出问题?, err: %v", err)
-			return &ModORConfig{}, err
-		}
-		modORContent = world.ModData
+// getModDefaultConfig 返回模组在 modinfo.lua 中声明的默认配置。
+func (g *Game) getModDefaultConfig(worldID, modID int, ugc bool, username string) (map[string]any, error) {
+	config := make(map[string]any)
+	if modID <= 0 {
+		return config, nil
 	}
 
-	mods, err := modORParser.Parse(modORContent, g.lang)
+	options, err := g.getModConfigureOptions(worldID, modID, ugc, username)
 	if err != nil {
-		logger.Logger.Debugf("这里出问题?, err: %v", err)
-		return &ModORConfig{}, err
+		return nil, err
 	}
 
-	for key, mod := range mods {
-		modKey := fmt.Sprintf("workshop-%d", modID)
-		if key == modKey {
-			return mod, nil
+	for _, option := range *options {
+		config[option.Name] = option.Default
+	}
+
+	return config, nil
+}
+
+// mergeModConfigOptions 以当前 modinfo.lua 的配置项为准合并已保存配置：
+// 仍存在的键沿用保存值，缺失的键补默认值，模组更新后已删除的键不再写回。
+func (g *Game) mergeModConfigOptions(worldID, modID int, ugc bool, username string, configurationOptions map[string]any) (map[string]any, error) {
+	options, err := g.getModConfigureOptions(worldID, modID, ugc, username)
+	if err != nil {
+		return nil, err
+	}
+
+	merged := make(map[string]any, len(*options))
+	for _, option := range *options {
+		if value, ok := configurationOptions[option.Name]; ok {
+			merged[option.Name] = value
+			continue
 		}
+		merged[option.Name] = option.Default
 	}
 
-	return &ModORConfig{}, fmt.Errorf("在modoverrides.lua文件中没有找到该mod的配置")
+	return merged, nil
+}
+
+func (g *Game) enableModInContent(content, key string, options map[string]any) (string, bool, error) {
+	parser := NewModORParser()
+	defer parser.close()
+
+	mods, err := parseModORCollection(parser, content, g.lang)
+	if err != nil {
+		return "", false, err
+	}
+
+	// 已经启用的条目保持原有配置，避免重复启用时把用户配置重置为默认值。
+	if existing := mods[key]; existing != nil && existing.Enabled {
+		return content, false, nil
+	}
+
+	mods[key] = &ModORConfig{
+		ConfigurationOptions: cloneConfigOptions(options),
+		Enabled:              true,
+	}
+
+	return mods.ToLuaCode(), true, nil
+}
+
+// modEnableWithConfig 启用模组并使用给定配置；已启用的世界保留各自配置。
+func (g *Game) modEnableWithConfig(modID int, configurationOptions map[string]any) error {
+	g.modMutex.Lock()
+	defer g.modMutex.Unlock()
+
+	key := modConfigKey(modID)
+	if g.room.ModInOne {
+		newContent, changed, err := g.enableModInContent(g.room.ModData, key, configurationOptions)
+		if err != nil {
+			return err
+		}
+		if !changed {
+			return nil
+		}
+		g.room.ModData = newContent
+		return g.saveMods()
+	}
+
+	changed := false
+	for i := range *g.worlds {
+		newContent, worldChanged, err := g.enableModInContent((*g.worlds)[i].ModData, key, configurationOptions)
+		if err != nil {
+			return err
+		}
+		if !worldChanged {
+			continue
+		}
+		(*g.worlds)[i].ModData = newContent
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+
+	return g.saveMods()
 }
 
 func (g *Game) modEnable(worldID, modID int, ugc bool) error {
-	var (
-		err     error
-		options *[]ConfigurationOption
-	)
-	// 区分是否为禁本地配置
-	if modID == 0 {
-		options = &[]ConfigurationOption{}
-	} else {
-		options, err = g.getModConfigureOptions(worldID, modID, ugc)
-		if err != nil {
-			logger.Logger.Debugf("这里出问题?, err: %v", err)
-			return err
-		}
+	config, err := g.getModDefaultConfig(worldID, modID, ugc, "")
+	if err != nil {
+		logger.Logger.Debugf("这里出问题?, err: %v", err)
+		return err
 	}
 
-	newModConfig := &ModORConfig{
-		ConfigurationOptions: make(map[string]any),
-		Enabled:              true,
-	}
-	for _, option := range *options {
-		key := option.Name
-		value := option.Default
-		newModConfig.ConfigurationOptions[key] = value
-	}
-
-	modORParser := NewModORParser()
-	defer modORParser.close()
-
-	var modORContent string
-	if g.room.ModInOne {
-		modORContent = g.room.ModData
-		mods := make(ModORCollection)
-		if modORContent != "" {
-			mods, err = modORParser.Parse(modORContent, g.lang)
-			if err != nil {
-				logger.Logger.Debugf("这里出问题?, err: %v", err)
-				return err
-			}
-		}
-		// 区分是否为禁本地配置
-		if modID == 0 {
-			mods.AddModConfig(fmt.Sprintf("client_mods_disabled"), newModConfig)
-		} else {
-			mods.AddModConfig(fmt.Sprintf("workshop-%d", modID), newModConfig)
-		}
-		newModORContent := mods.ToLuaCode()
-		g.room.ModData = newModORContent
-	} else {
-		// 为保留每个世界的独立模组配置，需要分开处理，增加指定的mod，并修改db，最后返回
-		worlds := *g.worlds
-		for i, world := range g.worldSaveData {
-			modORContent = world.ModData
-			mods := make(ModORCollection)
-			if modORContent != "" {
-				mods, err = modORParser.Parse(modORContent, g.lang)
-				if err != nil {
-					logger.Logger.Debugf("这里出问题?, err: %v", err)
-					return err
-				}
-			}
-
-			// 区分是否为禁本地配置
-			if modID == 0 {
-				mods.AddModConfig(fmt.Sprintf("client_mods_disabled"), newModConfig)
-			} else {
-				mods.AddModConfig(fmt.Sprintf("workshop-%d", modID), newModConfig)
-			}
-			newModORContent := mods.ToLuaCode()
-
-			worlds[i].ModData = newModORContent
-		}
-	}
-
-	// 统一保存文件
-	return g.saveMods()
+	return g.modEnableWithConfig(modID, config)
 }
 
 func (g *Game) saveMods() error {
@@ -603,65 +744,59 @@ func (g *Game) saveMods() error {
 	return nil
 }
 
-func (g *Game) modConfigureOptionsValuesChange(worldID, modID int, modConfig *ModORConfig) error {
+func (g *Game) modConfigureOptionsValuesChange(worldID, modID int, modConfig *ModORConfig) (bool, error) {
 	g.modMutex.Lock()
 	defer g.modMutex.Unlock()
 
 	modORParser := NewModORParser()
 	defer modORParser.close()
 
-	var modORContent string
-	if g.room.ModInOne {
-		modORContent = g.room.ModData
-	} else {
-		world, err := g.getWorldByID(worldID)
-		if err != nil {
-			logger.Logger.Debugf("这里出问题?, err: %v", err)
-			return err
-		}
-		modORContent = world.ModData
-	}
-
-	mods, err := modORParser.Parse(modORContent, g.lang)
+	modORContent, err := g.getModTargetContent(worldID)
 	if err != nil {
 		logger.Logger.Debugf("这里出问题?, err: %v", err)
-		return err
+		return false, err
 	}
 
-	modKey := fmt.Sprintf("workshop-%d", modID)
+	mods, err := parseModORCollection(modORParser, modORContent, g.lang)
+	if err != nil {
+		logger.Logger.Debugf("这里出问题?, err: %v", err)
+		return false, err
+	}
 
-	mods[modKey] = modConfig
+	modKey := modConfigKey(modID)
+	entry, ok := mods[modKey]
+	if !ok || entry == nil || !entry.Enabled {
+		return false, nil
+	}
+	entry.ConfigurationOptions = cloneConfigOptions(modConfig.ConfigurationOptions)
 
 	newModORContent := mods.ToLuaCode()
 
 	if g.room.ModInOne {
 		g.room.ModData = newModORContent
 	} else {
-		for i := range g.worldSaveData {
-			worlds := *g.worlds
-			if worlds[i].ID == worldID {
-				worlds[i].ModData = newModORContent
-			}
+		idx, err := g.getModWorldIndex(worldID)
+		if err != nil {
+			return false, err
 		}
+		(*g.worlds)[idx].ModData = newModORContent
 	}
 
-	return g.saveMods()
+	if err := g.saveMods(); err != nil {
+		return false, err
+	}
+
+	return true, nil
 }
 
 func (g *Game) getEnabledMods(worldID int) ([]DownloadedMod, error) {
 	modORParser := NewModORParser()
 	defer modORParser.close()
 
-	var modORContent string
-	if g.room.ModInOne {
-		modORContent = g.room.ModData
-	} else {
-		world, err := g.getWorldByID(worldID)
-		if err != nil {
-			logger.Logger.Debugf("这里出问题?, err: %v", err)
-			return []DownloadedMod{}, err
-		}
-		modORContent = world.ModData
+	modORContent, err := g.getModTargetContent(worldID)
+	if err != nil {
+		logger.Logger.Debugf("这里出问题?, err: %v", err)
+		return []DownloadedMod{}, err
 	}
 
 	if modORContent == "" {
@@ -675,7 +810,12 @@ func (g *Game) getEnabledMods(worldID int) ([]DownloadedMod, error) {
 	}
 
 	var modsID []DownloadedMod
-	for k := range mods {
+	for k, config := range mods {
+		// enabled=false 的条目仍会留在 modoverrides.lua 里（Klei 客户端生成或导入存档会这样写），
+		// 游戏并未加载它，这里必须跳过，否则禁用中的模组会被当成启用。
+		if config == nil || !config.Enabled {
+			continue
+		}
 		modIDSlice := strings.Split(k, "-")
 		var modID int
 		if len(modIDSlice) < 2 {
@@ -696,48 +836,30 @@ func (g *Game) getEnabledMods(worldID int) ([]DownloadedMod, error) {
 }
 
 func (g *Game) modDisable(modID int) error {
+	g.modMutex.Lock()
+	defer g.modMutex.Unlock()
+
 	modORParser := NewModORParser()
 	defer modORParser.close()
 
-	var modORContent string
+	modKey := modConfigKey(modID)
 	if g.room.ModInOne {
-		modORContent = g.room.ModData
-		mods, err := modORParser.Parse(modORContent, g.lang)
+		mods, err := parseModORCollection(modORParser, g.room.ModData, g.lang)
 		if err != nil {
 			logger.Logger.Debugf("这里出问题?, err: %v", err)
 			return err
 		}
-		// 区分是否为禁本地配置
-		if modID == 0 {
-			delete(mods, fmt.Sprintf("client_mods_disabled"))
-		} else {
-			delete(mods, fmt.Sprintf("workshop-%d", modID))
-		}
-
-		newModORContent := mods.ToLuaCode()
-
-		g.room.ModData = newModORContent
+		delete(mods, modKey)
+		g.room.ModData = mods.ToLuaCode()
 	} else {
-		// 为保留每个世界的独立模组配置，需要分开处理，删除指定的mod，并修改db，最后返回
-		worlds := *g.worlds
-		for i, world := range g.worldSaveData {
-			modORContent = world.ModData
-			mods, err := modORParser.Parse(modORContent, g.lang)
+		for i := range *g.worlds {
+			mods, err := parseModORCollection(modORParser, (*g.worlds)[i].ModData, g.lang)
 			if err != nil {
 				logger.Logger.Debugf("这里出问题?, err: %v", err)
 				return err
 			}
-
-			// 区分是否为禁本地配置
-			if modID == 0 {
-				delete(mods, fmt.Sprintf("client_mods_disabled"))
-			} else {
-				delete(mods, fmt.Sprintf("workshop-%d", modID))
-			}
-
-			newModORContent := mods.ToLuaCode()
-
-			worlds[i].ModData = newModORContent
+			delete(mods, modKey)
+			(*g.worlds)[i].ModData = mods.ToLuaCode()
 		}
 	}
 
@@ -765,31 +887,29 @@ func (g *Game) deleteMod(modID int, fileURL string) error {
 		for _, world := range g.worldSaveData {
 			gameAcfPath := fmt.Sprintf("%s/%s/appworkshop_322330.acf", g.ugcPath, world.WorldName)
 
-			err := utils.EnsureFileExists(gameAcfPath)
-			if err != nil {
-				logger.Logger.Errorf("acf文件不存在, path: %v", gameAcfPath)
-				return err
-			}
+			// 用户缓存独有的模组可能不在房间 acf 中，文件或条目不存在时跳过 acf 处理
+			if utils.FileDirectoryExists(gameAcfPath) {
+				gameAcfParser, err := utils.NewParser(gameAcfPath)
+				if err != nil {
+					logger.Logger.Errorf("读取acf文件失败, path: %v, err: %v", gameAcfPath, err)
+					return err
+				}
+				if gameAcfParser.Root != nil {
+					if _, err = gameAcfParser.GetWorkshopItemsInstalled(acfID); err == nil {
+						if err = gameAcfParser.RemoveWorkshopItemsInstalled(acfID); err != nil {
+							return err
+						}
 
-			gameAcfParser, err := utils.NewParser(gameAcfPath)
-			if err != nil {
-				return err
-			}
-
-			err = gameAcfParser.RemoveWorkshopItemsInstalled(acfID)
-			if err != nil {
-				return err
-			}
-
-			writtenContent := strings.Join(gameAcfParser.Format(), "\n")
-			err = utils.TruncAndWriteFile(gameAcfPath, writtenContent)
-			if err != nil {
-				return err
+						writtenContent := strings.Join(gameAcfParser.Format(), "\n")
+						if err = utils.TruncAndWriteFile(gameAcfPath, writtenContent); err != nil {
+							return err
+						}
+					}
+				}
 			}
 
 			modPath := fmt.Sprintf("%s/%s/content/322330/%d", g.ugcPath, world.WorldName, modID)
-			err = utils.RemoveDir(modPath)
-			if err != nil {
+			if err := utils.RemoveDir(modPath); err != nil {
 				logger.Logger.Errorf("删除模组失败, err: %v", err)
 				return err
 			}

@@ -30,6 +30,7 @@ function install_ubuntu() {
 }
 
 function install_rhel() {
+    yum -y install epel-release
     yum update -y
     yum -y install glibc.i686 libstdc++.i686 libcurl.i686
     yum -y install glibc libstdc++ libcurl
@@ -94,15 +95,18 @@ rm -rf "$DST_DIR/steamapps/appmanifest_343050.acf"
 cd "$WORK_DIR" || error_exit
 # 2026年10月09日 新版本dst不兼容steam自带的GNU Standard C++ Library
 # cp steamcmd/linux32/libstdc++.so.6 dst/bin/lib32/
-if [[ "${OS}" == "ubuntu" || "${OS}" == "debian" ]]; then
-	LIBSTDCPP32=/usr/lib/i386-linux-gnu/libstdc++.so.6
-else
-	LIBSTDCPP32=/usr/lib/libstdc++.so.6
-fi
-if [[ ! -f "$LIBSTDCPP32" ]]; then
-	error_exit
-fi
-ln -sfn "$LIBSTDCPP32" "$DST_DIR/bin/lib32/libstdc++.so.6"
+
+# 2026年11月10日 取消PR166的软连接
+#if [[ "${OS}" == "ubuntu" || "${OS}" == "debian" ]]; then
+#	LIBSTDCPP32=/usr/lib/i386-linux-gnu/libstdc++.so.6
+#else
+#	LIBSTDCPP32=/usr/lib/libstdc++.so.6
+#fi
+#if [[ ! -f "$LIBSTDCPP32" ]]; then
+#	error_exit
+#fi
+#
+#ln -sfn "$LIBSTDCPP32" "$DST_DIR/bin/lib32/libstdc++.so.6"
 if [[ "${OS}" == "ubuntu" || "${OS}" == "debian" ]]; then
 	[ ! -L "dst/bin64/lib64/libcurl-gnutls.so.4" ] && ln -sf /usr/lib/x86_64-linux-gnu/libcurl-gnutls.so.4 dst/bin64/lib64/libcurl-gnutls.so.4
 	[ ! -L "dst/bin/lib32/libcurl-gnutls.so.4" ] && ln -sf /usr/lib/i386-linux-gnu/libcurl-gnutls.so.4 dst/bin/lib32/libcurl-gnutls.so.4

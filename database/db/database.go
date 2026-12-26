@@ -58,10 +58,14 @@ var AllTables = []any{
 	&models.DstImage{},
 	&models.RoomAISetting{},
 	&models.ModInfo{},
+	&models.ModConfig{},
+	&models.BannedMod{},
 	&models.MapImage{},
 	&models.Favorite{},
 	&models.CloudLink{},
 	&models.CloudFavoriteMap{},
+	&models.DiagnosisRecord{},
+	&models.DiagnosisActionRecord{},
 }
 
 func AutoMigrate() {

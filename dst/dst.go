@@ -86,29 +86,59 @@ func (g *Game) DownloadMod(id int, fileURL string) (error, int64) {
 	return g.downloadMod(id, fileURL)
 }
 
-// GetDownloadedMods 获取已经下载的模组
-func (g *Game) GetDownloadedMods() *[]DownloadedMod {
-	return g.getDownloadedMods()
+// GetDownloadedMods 获取已经下载的模组，包含当前用户缓存中的模组
+func (g *Game) GetDownloadedMods(username string) *[]DownloadedMod {
+	return g.getDownloadedMods(username)
 }
 
-// GetModConfigureOptions 返回动态表单结构
-func (g *Game) GetModConfigureOptions(worldID, modID int, ugc bool) (*[]ConfigurationOption, error) {
-	return g.getModConfigureOptions(worldID, modID, ugc)
+// SaveModToUserCache 将下载成功的模组保存一份到当前用户缓存
+func (g *Game) SaveModToUserCache(username string, id int, ugc bool) error {
+	return g.saveModToUserCache(username, id, ugc)
 }
 
-// GetModConfigureOptionsValues 返回动态表单数据
-func (g *Game) GetModConfigureOptionsValues(worldID, modID int, ugc bool) (*ModORConfig, error) {
-	return g.getModConfigureOptionsValues(worldID, modID, ugc)
+// EnsureModAvailable 房间缺少模组时从当前用户缓存恢复
+func (g *Game) EnsureModAvailable(username string, id int, ugc bool) error {
+	return g.ensureModAvailable(username, id, ugc)
 }
 
-// ModConfigureOptionsValuesChange 修改mod配置，返回给handler函数保存到数据库
-func (g *Game) ModConfigureOptionsValuesChange(worldID, modID int, modConfig *ModORConfig) error {
+// DeleteUserCachedMod 删除当前用户缓存中的指定模组（ugc 与 not_ugc 副本）
+func (g *Game) DeleteUserCachedMod(username string, id int) error {
+	return g.deleteUserCachedMod(username, id)
+}
+
+// GetModConfigureOptions 返回动态表单结构；模组只在用户缓存时回退读取用户缓存。
+func (g *Game) GetModConfigureOptions(worldID, modID int, ugc bool, username string) (*[]ConfigurationOption, error) {
+	return g.getModConfigureOptions(worldID, modID, ugc, username)
+}
+
+// GetModDefaultConfig 返回模组在 modinfo.lua 中声明的默认配置
+func (g *Game) GetModDefaultConfig(worldID, modID int, ugc bool, username string) (map[string]any, error) {
+	return g.getModDefaultConfig(worldID, modID, ugc, username)
+}
+
+// MergeModConfigOptions 按当前 modinfo.lua 合并模组配置
+func (g *Game) MergeModConfigOptions(worldID, modID int, ugc bool, username string, configurationOptions map[string]any) (map[string]any, error) {
+	return g.mergeModConfigOptions(worldID, modID, ugc, username, configurationOptions)
+}
+
+// GetModConfigEntry 读取当前目标中某模组的 modoverrides 条目
+func (g *Game) GetModConfigEntry(worldID, modID int) (*ModORConfig, bool, error) {
+	return g.getModConfigEntry(worldID, modID)
+}
+
+// ModConfigureOptionsValuesChange 修改已启用模组的配置，返回是否实际写入了文件
+func (g *Game) ModConfigureOptionsValuesChange(worldID, modID int, modConfig *ModORConfig) (bool, error) {
 	return g.modConfigureOptionsValuesChange(worldID, modID, modConfig)
 }
 
 // ModEnable 启用mod，保存文件，返回给handler函数保存到数据库
 func (g *Game) ModEnable(worldID, modID int, ugc bool) error {
 	return g.modEnable(worldID, modID, ugc)
+}
+
+// ModEnableWithConfig 使用给定配置启用模组，已启用的世界保留各自配置
+func (g *Game) ModEnableWithConfig(modID int, configurationOptions map[string]any) error {
+	return g.modEnableWithConfig(modID, configurationOptions)
 }
 
 // GetEnabledMods 获取启用的mod列表
@@ -124,18 +154,6 @@ func (g *Game) ModDisable(modID int) error {
 // ModDelete 删除模组
 func (g *Game) ModDelete(modID int, fileURL string) error {
 	return g.deleteMod(modID, fileURL)
-}
-
-// ModDeleteMulti 批量删除mod
-func (g *Game) ModDeleteMulti(mods []DeleteModInfo) error {
-	for _, mod := range mods {
-		err := g.deleteMod(mod.ID, mod.FileUrl)
-		if err != nil {
-			return err
-		}
-	}
-
-	return nil
 }
 
 // LogContent 获取日志

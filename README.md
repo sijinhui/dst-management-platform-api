@@ -5,7 +5,7 @@
 ![GitHub Release](https://img.shields.io/github/v/release/miracleEverywhere/dst-management-platform-api)
 ![GitHub Downloads (all assets, all releases)](https://img.shields.io/github/downloads/miracleEverywhere/dst-management-platform-api/total)
 ![GitHub commit activity](https://img.shields.io/github/commit-activity/t/miracleEverywhere/dst-management-platform-api)
-![GitHub License](https://img.shields.io/github/license/miracleEverywhere/dst-management-platform-api)
+![GitHub License](https://img.shields.io/badge/License-MITNC--1.0-red.svg)
 ![GitHub go.mod Go version](https://img.shields.io/github/go-mod/go-version/miracleEverywhere/dst-management-platform-api)
 [![zread](https://img.shields.io/badge/Ask_Zread-_.svg?style=flat&color=00b0aa&labelColor=000000&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB3aWR0aD0iMTYiIGhlaWdodD0iMTYiIHZpZXdCb3g9IjAgMCAxNiAxNiIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPHBhdGggZD0iTTQuOTYxNTYgMS42MDAxSDIuMjQxNTZDMS44ODgxIDEuNjAwMSAxLjYwMTU2IDEuODg2NjQgMS42MDE1NiAyLjI0MDFWNC45NjAxQzEuNjAxNTYgNS4zMTM1NiAxLjg4ODEgNS42MDAxIDIuMjQxNTYgNS42MDAxSDQuOTYxNTZDNS4zMTUwMiA1LjYwMDEgNS42MDE1NiA1LjMxMzU2IDUuNjAxNTYgNC45NjAxVjIuMjQwMUM1LjYwMTU2IDEuODg2NjQgNS4zMTUwMiAxLjYwMDEgNC45NjE1NiAxLjYwMDFaIiBmaWxsPSIjZmZmIi8%2BCjxwYXRoIGQ9Ik00Ljk2MTU2IDEwLjM5OTlIMi4yNDE1NkMxLjg4ODEgMTAuMzk5OSAxLjYwMTU2IDEwLjY4NjQgMS42MDE1NiAxMS4wMzk5VjEzLjc1OTlDMS42MDE1NiAxNC4xMTM0IDEuODg4MSAxNC4zOTk5IDIuMjQxNTYgMTQuMzk5OUg0Ljk2MTU2QzUuMzE1MDIgMTQuMzk5OSA1LjYwMTU2IDE0LjExMzQgNS42MDE1NiAxMy43NTk5VjExLjAzOTlDNS42MDE1NiAxMC42ODY0IDUuMzE1MDIgMTAuMzk5OSA0Ljk2MTU2IDEwLjM5OTlaIiBmaWxsPSIjZmZmIi8%2BCjxwYXRoIGQ9Ik0xMy43NTg0IDEuNjAwMUgxMS4wMzg0QzEwLjY4NSAxLjYwMDEgMTAuMzk4NCAxLjg4NjY0IDEwLjM5ODQgMi4yNDAxVjQuOTYwMUMxMC4zOTg0IDUuMzEzNTYgMTAuNjg1IDUuNjAwMSAxMS4wMzg0IDUuNjAwMUgxMy43NTg0QzE0LjExMTkgNS42MDAxIDE0LjM5ODQgNS4zMTM1NiAxNC4zOTg0IDQuOTYwMVYyLjI0MDFDMTQuMzk4NCAxLjg4NjY0IDE0LjExMTkgMS42MDAxIDEzLjc1ODQgMS42MDAxWiIgZmlsbD0iI2ZmZiIvPgo8cGF0aCBkPSJNNCAxMkwxMiA0TDQgMTJaIiBmaWxsPSIjZmZmIi8%2BCjxwYXRoIGQ9Ik00IDEyTDEyIDQiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSIxLjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgo8L3N2Zz4K&logoColor=ffffff)](https://zread.ai/miracleEverywhere/dst-management-platform-api)
 
@@ -30,13 +30,23 @@
 
 ---
 
+## :watermelon: DMP云账号
+
+饥荒管理平台云账号来啦，注册即开通基础版套餐，包含4个免费云端同步额度
+
+游戏数据可在云端和本地任意同步，详情请查看[文档](https://docs.miraclesses.top/cloud/)
+
+![dmp-cloud](docs/images/zh/dmp-cloud.png)
+
+---
+
 ## :love_letter: 代码贡献
 
 欢迎所有开发者贡献代码，以改善和扩展这个项目！
 
 感谢下方开发者对本项目的代码贡献
 
-![https://github.com/miracleEverywhere/dst-management-platform-api/graphs/contributors](https://contrib.rocks/image?repo=miracleEverywhere/dst-management-platform-api)
+![代码贡献者](docs/images/contributors.png)
 
 感谢以下群友对AI聊天知识库的贡献
 <div>
@@ -54,22 +64,15 @@
 
 ## :cherries: 推广
 
-### 汉堡云
+### 腾讯云
 
-[汉堡云服务器](https://hbyidc.com/recommend/OKkxTzgMP6k7)，专为饥荒打造！官方合作商「汉堡云」带来高性能游戏服务器，首月低至6折！
+【腾讯云】云服务器、云数据库、COS、CDN、短信等云产品特惠热卖中，[查看详情](https://curl.qcloud.com/2hqqUCWI)
 
-- 云产品：NAT云（游戏云电脑）/ 云服务器ECS等多款上云产品
-- 地域选择： 湖北襄阳 / 内蒙古呼和浩特 / 江苏宿迁 / 中国香港 / 美国洛杉矶
-- CPU选择：从E5入门CPU到英特尔铂金CPU再到i9-12900K消费级CPU，均有涉猎
-- 新用户尊享DMP渠道价，云服务器ECS/轻量云LS/游戏云GYC产品首月6折
-
-**优惠码**：`DMPqd6666` [点我立即购买](https://hbyidc.com/recommend/OKkxTzgMP6k7)
-
-[![作者推荐](docs/images/zh/hbyun.png)](https://hbyidc.com/recommend/OKkxTzgMP6k7)
+[![](docs/images/zh/tencent-cloud.png)](https://curl.qcloud.com/2hqqUCWI)
 
 ### 星云工艺
 
-[星云工艺 · NebulaCraft](https://www.nebulacraft.cn/games/dst?utm_source=dmp-readme&utm_medium=referral&utm_campaign=readme-ad)，饥荒联机版游戏云面板服。**不用自己部署 DMP**：开通后直接使用房间管理面板，多世界 / 创意工坊模组 / 每日备份全部标配，**¥14/月起**！ <sub>DMP 合作推广</sub>
+[星云工艺 · NebulaCraft](https://www.nebulacraft.cn/games/dst?utm_source=dmp-readme&utm_medium=referral&utm_campaign=readme-ad)，饥荒联机版游戏云面板服。**不用自己部署 DMP**：开通后直接使用房间管理面板，多世界 / 创意工坊模组 / 每日备份全部标配，**¥14/月起**！  
 
 - **机型分档**：E5-2680 v4 / Xeon 8272CL / Ryzen 9 7950X / 9950X 等，2 / 4 / 6 / 8 人档，预算优先或追求单核性能都能选
 - **多世界开服**：森林 + 洞穴开箱即用，可加购扩到最多 6 个世界，海难、火山、猪镇自由搭配
